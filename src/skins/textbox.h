@@ -59,7 +59,7 @@ private:
 
     void scroll_timeout ();
     void render_vector (const char * text);
-    void render_bitmap (const char * text);
+    bool render_bitmap (const char * text);
     void render ();
 
     const Timer<TextBox>

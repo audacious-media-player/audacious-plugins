@@ -28,11 +28,14 @@
 #include <libaudcore/audstrings.h>
 #include <libaudcore/hook.h>
 #include <libaudcore/objects.h>
+#include <libaudcore/runtime.h>
 #include <libaudqt/libaudqt.h>
 
 #include "skins_cfg.h"
 #include "skin.h"
 #include "textbox.h"
+
+#include "../ui-common/pixel-font.h"
 
 #define DELAY 50
 
@@ -80,10 +83,21 @@ void TextBox::scroll_timeout ()
     draw_now ();
 }
 
+/* selected player font, shrunk to fit in place of the bitmap font */
+static QFont get_fallback_font ()
+{
+    QFont font = audqt::qfont_from_string (aud_get_str ("skins", "mainwin_font"));
+    font.setPixelSize ((skin.hints.textbox_bitmap_font_height + 3) * config.scale);
+    return font;
+}
+
 void TextBox::render_vector (const char * text)
 {
-    QRect ink = m_metrics->tightBoundingRect (text);
-    int logical_width = m_metrics->horizontalAdvance (text);
+    QFont font = m_font ? * m_font : get_fallback_font ();
+    QFontMetrics metrics (font, this);
+
+    QRect ink = metrics.tightBoundingRect (text);
+    int logical_width = metrics.horizontalAdvance (text);
 
     /* use logical width so as not to trim off the trailing space of the " --- " */
     /* use ink height since vertical space is quite limited */
@@ -99,7 +113,7 @@ void TextBox::render_vector (const char * text)
 
     cr.fillRect (cr.window (), QColor (skin.colors[SKIN_TEXTBG]));
 
-    cr.setFont (* m_font);
+    cr.setFont (font);
     cr.setPen (QColor (skin.colors[SKIN_TEXTFG]));
     cr.drawText (-ink.x (), -ink.y (), text);
 }
@@ -148,16 +162,37 @@ static void lookup_char (const char c, int * x, int * y)
     * y = ty * skin.hints.textbox_bitmap_font_height;
 }
 
-void TextBox::render_bitmap (const char * text)
+static void draw_pixel_char (QPainter & cr, const PixelChar & pc, int x0, int cw, int ch)
 {
+    QColor color (skin.colors[SKIN_TEXTFG]);
+
+    for (int y = 0; y < PIXEL_FONT_HEIGHT; y ++)
+    {
+        for (int x = 0; x < PIXEL_FONT_WIDTH; x ++)
+        {
+            if (! (pc.rows[y] & (1 << (PIXEL_FONT_WIDTH - 1 - x))))
+                continue;
+
+            /* stretch if the skin specifies an unusual font size */
+            int x1 = x * cw / PIXEL_FONT_WIDTH, x2 = (x + 1) * cw / PIXEL_FONT_WIDTH;
+            int y1 = y * ch / PIXEL_FONT_HEIGHT, y2 = (y + 1) * ch / PIXEL_FONT_HEIGHT;
+            cr.fillRect (x0 + x1, y1, x2 - x1, y2 - y1, color);
+        }
+    }
+}
+
+bool TextBox::render_bitmap (const char * text)
+{
+    Index<PixelChar> chars;
+    if (! pixel_font_convert (text, chars))
+        return false;
+
     int cw = skin.hints.textbox_bitmap_font_width;
     int ch = skin.hints.textbox_bitmap_font_height;
 
     resize (m_width * config.scale, ch * config.scale);
 
-    auto ucs4 = QString (text).toUcs4 ();
-
-    m_buf_width = aud::max (cw * (int) ucs4.length (), m_width);
+    m_buf_width = aud::max (cw * chars.len (), m_width);
     m_buf.capture (new QImage (m_buf_width * config.scale, ch * config.scale,
      QImage::Format_RGB32));
 
@@ -167,7 +202,8 @@ void TextBox::render_bitmap (const char * text)
 
     for (int x = 0, i = 0; x < m_buf_width; x += cw, i ++)
     {
-        unsigned c = (i < ucs4.length ()) ? ucs4[i] : ' ';
+        /* for characters not in the skin, draw a space as background */
+        char c = (i < chars.len () && chars[i].ascii) ? chars[i].ascii : ' ';
         int cx = 0, cy = 0;
 
         if (c >= 'A' && c <= 'Z')
@@ -183,7 +219,12 @@ void TextBox::render_bitmap (const char * text)
             lookup_char (c, & cx, & cy);
 
         skin_draw_pixbuf (cr, SKIN_TEXT, cx, cy, x, 0, cw, ch);
+
+        if (i < chars.len () && ! chars[i].ascii)
+            draw_pixel_char (cr, chars[i], x, cw, ch);
     }
+
+    return true;
 }
 
 void TextBox::render ()
@@ -195,10 +236,9 @@ void TextBox::render ()
 
     const char * text = m_text ? m_text : "";
 
-    if (m_font)
+    /* use a real font if selected, or if we have no bitmaps for the text */
+    if (m_font || ! render_bitmap (text))
         render_vector (text);
-    else
-        render_bitmap (text);
 
     if (m_may_scroll && m_buf_width > m_width)
     {
@@ -209,10 +249,8 @@ void TextBox::render ()
             StringBuf temp = str_printf ("%s %s ", text,
              config.mainwin_use_bitmapfont ? "***" : "---");
 
-            if (m_font)
+            if (m_font || ! render_bitmap (temp))
                 render_vector (temp);
-            else
-                render_bitmap (temp);
         }
     }
 
@@ -245,15 +283,9 @@ void TextBox::set_text (const char * text)
 void TextBox::set_font (const char * font)
 {
     if (font)
-    {
         m_font.capture (new QFont (audqt::qfont_from_string (font)));
-        m_metrics.capture (new QFontMetrics (* m_font, this));
-    }
     else
-    {
         m_font.clear ();
-        m_metrics.clear ();
-    }
 
     render ();
 }

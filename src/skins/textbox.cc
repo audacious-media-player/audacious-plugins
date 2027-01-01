@@ -28,10 +28,13 @@
 #include <libaudcore/audstrings.h>
 #include <libaudcore/hook.h>
 #include <libaudcore/objects.h>
+#include <libaudcore/runtime.h>
 
 #include "skins_cfg.h"
 #include "skin.h"
 #include "textbox.h"
+
+#include "../ui-common/pixel-font.h"
 
 #define DELAY 50
 
@@ -88,10 +91,27 @@ void TextBox::scroll_timeout ()
     draw_now ();
 }
 
+/* selected player font, shrunk to fit in place of the bitmap font */
+static PangoFontDescription * get_fallback_font ()
+{
+    auto font = pango_font_description_from_string (aud_get_str ("skins", "mainwin_font"));
+    int size = (skin.hints.textbox_bitmap_font_height + 3) * config.scale;
+    pango_font_description_set_absolute_size (font, size * PANGO_SCALE);
+    return font;
+}
+
 void TextBox::render_vector (const char * text)
 {
     PangoLayout * layout = gtk_widget_create_pango_layout (gtk_dr (), text);
-    pango_layout_set_font_description (layout, m_font.get ());
+
+    if (m_font)
+        pango_layout_set_font_description (layout, m_font.get ());
+    else
+    {
+        PangoFontDescription * font = get_fallback_font ();
+        pango_layout_set_font_description (layout, font);
+        pango_font_description_free (font);
+    }
 
     PangoRectangle ink, logical;
     pango_layout_get_pixel_extents (layout, & ink, & logical);
@@ -164,18 +184,39 @@ static void lookup_char (const char c, int * x, int * y)
     * y = ty * skin.hints.textbox_bitmap_font_height;
 }
 
-void TextBox::render_bitmap (const char * text)
+static void draw_pixel_char (cairo_t * cr, const PixelChar & pc, int x0, int cw, int ch)
 {
+    set_cairo_color (cr, skin.colors[SKIN_TEXTFG]);
+
+    for (int y = 0; y < PIXEL_FONT_HEIGHT; y ++)
+    {
+        for (int x = 0; x < PIXEL_FONT_WIDTH; x ++)
+        {
+            if (! (pc.rows[y] & (1 << (PIXEL_FONT_WIDTH - 1 - x))))
+                continue;
+
+            /* stretch if the skin specifies an unusual font size */
+            int x1 = x * cw / PIXEL_FONT_WIDTH, x2 = (x + 1) * cw / PIXEL_FONT_WIDTH;
+            int y1 = y * ch / PIXEL_FONT_HEIGHT, y2 = (y + 1) * ch / PIXEL_FONT_HEIGHT;
+            cairo_rectangle (cr, x0 + x1, y1, x2 - x1, y2 - y1);
+        }
+    }
+
+    cairo_fill (cr);
+}
+
+bool TextBox::render_bitmap (const char * text)
+{
+    Index<PixelChar> chars;
+    if (! pixel_font_convert (text, chars))
+        return false;
+
     int cw = skin.hints.textbox_bitmap_font_width;
     int ch = skin.hints.textbox_bitmap_font_height;
 
     resize (m_width * config.scale, ch * config.scale);
 
-    long len;
-    gunichar * utf32 = g_utf8_to_ucs4 (text, -1, nullptr, & len, nullptr);
-    g_return_if_fail (utf32);
-
-    m_buf_width = aud::max (cw * (int) len, m_width);
+    m_buf_width = aud::max (cw * chars.len (), m_width);
     m_buf.capture (cairo_image_surface_create (CAIRO_FORMAT_ARGB32,
      m_buf_width * config.scale, ch * config.scale));
 
@@ -183,10 +224,10 @@ void TextBox::render_bitmap (const char * text)
     if (config.scale != 1)
         cairo_scale (cr, config.scale, config.scale);
 
-    gunichar * s = utf32;
-    for (int x = 0; x < m_buf_width; x += cw)
+    for (int x = 0, i = 0; x < m_buf_width; x += cw, i ++)
     {
-        gunichar c = * s ? * s ++ : ' ';
+        /* for characters not in the skin, draw a space as background */
+        char c = (i < chars.len () && chars[i].ascii) ? chars[i].ascii : ' ';
         int cx = 0, cy = 0;
 
         if (c >= 'A' && c <= 'Z')
@@ -202,10 +243,13 @@ void TextBox::render_bitmap (const char * text)
             lookup_char (c, & cx, & cy);
 
         skin_draw_pixbuf (cr, SKIN_TEXT, cx, cy, x, 0, cw, ch);
+
+        if (i < chars.len () && ! chars[i].ascii)
+            draw_pixel_char (cr, chars[i], x, cw, ch);
     }
 
     cairo_destroy (cr);
-    g_free (utf32);
+    return true;
 }
 
 void TextBox::render ()
@@ -217,10 +261,9 @@ void TextBox::render ()
 
     const char * text = m_text ? m_text : "";
 
-    if (m_font)
+    /* use a real font if selected, or if we have no bitmaps for the text */
+    if (m_font || ! render_bitmap (text))
         render_vector (text);
-    else
-        render_bitmap (text);
 
     if (m_may_scroll && m_buf_width > m_width)
     {
@@ -231,10 +274,8 @@ void TextBox::render ()
             StringBuf temp = str_printf ("%s %s ", text,
              config.mainwin_use_bitmapfont ? "***" : "---");
 
-            if (m_font)
+            if (m_font || ! render_bitmap (temp))
                 render_vector (temp);
-            else
-                render_bitmap (temp);
         }
     }
 

@@ -13,6 +13,7 @@ skins_sources = [
   'menus.cc',
   'monostereo.cc',
   'number.cc',
+  'pixel-font.cc',
   'playlistwin.cc',
   'playlist-slider.cc',
   'playlist-widget.cc',
