@@ -34,7 +34,6 @@
 #include "widget.h"
 
 class QFont;
-class QFontMetrics;
 class QImage;
 
 class TextBox : public Widget
@@ -60,7 +59,7 @@ private:
 
     void scroll_timeout ();
     void render_vector (const char * text);
-    void render_bitmap (const char * text);
+    bool render_bitmap (const char * text);
     void render ();
 
     const Timer<TextBox>
@@ -68,7 +67,6 @@ private:
 
     String m_text;
     SmartPtr<QFont> m_font;
-    SmartPtr<QFontMetrics> m_metrics;
     SmartPtr<QImage> m_buf;
 
     int m_width = 0, m_buf_width = 0;
